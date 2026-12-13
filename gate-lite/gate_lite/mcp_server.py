@@ -339,8 +339,7 @@ class McpServer:
             if name == "mandala.receipt":
                 bundle = self.orch.receipt(args["task_id"])
                 if args.get("verify"):
-                    from continuity_receipt import verify_bundle
-                    return _result({"verdict": verify_bundle(bundle).as_dict(), "bundle": bundle})
+                    return _result({"verdict": self.orch.receipt_verdict(args["task_id"]), "bundle": bundle})
                 return _result({"bundle": bundle})
             if name == "mandala.templates":
                 return _result(

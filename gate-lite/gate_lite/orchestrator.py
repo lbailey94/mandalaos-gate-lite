@@ -6,6 +6,7 @@ import os
 import shutil
 import shlex
 import signal as signal_mod
+import stat
 import subprocess
 import tarfile
 import time
@@ -63,6 +64,20 @@ class EmitterError(RuntimeError):
     """Receipt emitter unavailable — the gate fails closed (no unrecorded work)."""
 
 
+class WorkspaceHashError(ValueError):
+    """Workspace tree cannot be hashed without following or skipping a refused entry."""
+
+
+class ReceiptRejected(ValueError):
+    """A receipt bundle failed signature or digest checks and must not be accepted."""
+
+    def __init__(self, verdict: str, codes: list[str]):
+        self.verdict = verdict
+        self.codes = list(codes)
+        detail = ", ".join(self.codes) if self.codes else verdict
+        super().__init__(f"receipt rejected: {verdict} ({detail})")
+
+
 class RunnerProfileError(PreflightError):
     """Real execution is unavailable until its runner has a reviewed profile."""
 
@@ -85,21 +100,90 @@ def rfc3339(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _refuse_symlink(root: Path, path: Path) -> None:
+    """Fail closed on any symlink. Directory links are not walked; file links are not opened."""
+    if not path.is_symlink():
+        return
+    rel = path.relative_to(root).as_posix()
+    try:
+        target = path.resolve()
+        inside = target == root.resolve() or root.resolve() in target.parents
+    except OSError:
+        inside = False
+    scope = "outside workspace root" if not inside else "inside workspace"
+    raise WorkspaceHashError(f"symlink refused ({scope}): {rel}")
+
+
 def tree_hash(root: Path) -> str:
-    """Deterministic hash over file names + contents under `root`."""
+    """Deterministic hash over file names + contents under `root`.
+
+    Symlinks are never followed. An entry that points outside the workspace,
+    or any other symlink, aborts the hash. Unreadable or non-regular entries
+    abort as well so a partial digest is never returned. File digests are
+    folded in lexicographic relative-path order, independent of directory
+    iteration order.
+    """
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise WorkspaceHashError("workspace root must be a real directory")
     digest = hashlib.sha256()
-    files: list[Path] = []
-    for dirpath, _, filenames in os.walk(root):
+    entries: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         base = Path(dirpath)
+        for name in dirnames:
+            _refuse_symlink(root, base / name)
         for fn in filenames:
-            files.append(base / fn)
-    for path in sorted(files):
-        if path.is_file():
-            digest.update(str(path.relative_to(root)).encode("utf-8"))
-            digest.update(b"\x00")
-            with path.open("rb") as fh:
-                digest.update(hashlib.file_digest(fh, "sha256").digest())
+            path = base / fn
+            _refuse_symlink(root, path)
+            entries.append((path.relative_to(root).as_posix(), path))
+    for rel, path in sorted(entries, key=lambda item: item[0]):
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            raise WorkspaceHashError(f"unreadable workspace entry: {rel}") from exc
+        try:
+            with os.fdopen(fd, "rb") as fh:
+                mode = os.fstat(fh.fileno()).st_mode
+                if not stat.S_ISREG(mode):
+                    raise WorkspaceHashError(f"non-regular workspace entry: {rel}")
+                file_hash = hashlib.file_digest(fh, "sha256").digest()
+        except WorkspaceHashError:
+            raise
+        except OSError as exc:
+            raise WorkspaceHashError(f"unreadable workspace entry: {rel}") from exc
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(file_hash)
     return "sha256:" + digest.hexdigest()
+
+
+def enforce_trusted_receipt(bundle: dict):
+    """Reject bundles whose signatures or prev-digest links do not verify.
+
+    Returns the continuity-receipt VerifyResult only when the verdict is TRUSTED
+    and each receipt's prev field matches the prior receipt digest.
+    """
+    from continuity_receipt import verify_bundle
+    from continuity_receipt.bundle import receipt_digest
+
+    result = verify_bundle(bundle)
+    codes = list(result.codes())
+    expected = None
+    for receipt in bundle.get("receipts") or []:
+        if not isinstance(receipt, dict) or receipt.get("prev") != expected:
+            if "digest_mismatch" not in codes:
+                codes.append("digest_mismatch")
+            break
+        try:
+            expected = receipt_digest(receipt)
+        except (TypeError, ValueError):
+            if "digest_mismatch" not in codes:
+                codes.append("digest_mismatch")
+            break
+    if result.verdict != "TRUSTED" or "digest_mismatch" in codes:
+        raise ReceiptRejected(result.verdict, codes)
+    return result
 
 
 def _safe_extract(tar: tarfile.TarFile, target: Path) -> None:
@@ -833,6 +917,11 @@ class Orchestrator:
     def receipt(self, task_id: str) -> dict:
         return json.loads((self.receipts_dir / f"{task_id}.json").read_text(encoding="utf-8"))
 
+    def receipt_verdict(self, task_id: str) -> dict:
+        """Verify a stored bundle and refuse anything short of TRUSTED."""
+        bundle = self.receipt(task_id)
+        return enforce_trusted_receipt(bundle).as_dict()
+
     def _last_receipt(self, slot: dict, record_type: str) -> dict | None:
         task_id = slot.get("task_id") or self.task_id_for(slot["slot_id"])
         if not task_id:
@@ -1492,6 +1581,7 @@ class Orchestrator:
             raise ValueError(f"slot is {slot['state']}")
         workspace = self.workspaces_dir / slot_id
         workspace.mkdir(parents=True, exist_ok=True)
+        workspace_hash = tree_hash(workspace)
         snapshot_id = "snap-" + uuid.uuid4().hex[:12]
         archive_dir = self.snapshots_dir / slot_id
         archive_dir.mkdir(parents=True, exist_ok=True)
@@ -1501,7 +1591,6 @@ class Orchestrator:
                 tar.add(child, arcname=child.name, recursive=True)
         payload = archive_path.read_bytes()
         digest = sha256_prefixed(payload)
-        workspace_hash = tree_hash(workspace)
         receipt = self._emit(
             slot,
             "delivery.attestation",

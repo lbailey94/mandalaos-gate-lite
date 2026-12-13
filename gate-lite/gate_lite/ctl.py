@@ -175,8 +175,7 @@ def main(argv=None) -> int:
         elif args.cmd == "receipt":
             bundle = orch.receipt(args.task_id)
             if args.verdict:
-                from continuity_receipt import verify_bundle
-                output = verify_bundle(bundle).as_dict()
+                output = orch.receipt_verdict(args.task_id)
             else:
                 output = bundle
         else:  # pragma: no cover
