@@ -1,5 +1,11 @@
 # Gate-lite — CPR 0.5 selective port
 
+[![CI](https://github.com/lbailey94/mandalaos-gate-lite/actions/workflows/tests.yml/badge.svg)](https://github.com/lbailey94/mandalaos-gate-lite/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](gate-lite/pyproject.toml)
+[![CPR 0.5.0](https://img.shields.io/badge/continuity--receipt-0.5.0-0F4C5C.svg)](https://github.com/lbailey94/continuity-receipt)
+[![Snapshot](https://img.shields.io/badge/status-review%20snapshot-informational.svg)](https://github.com/lbailey94/mandala)
+
 Status: the selective 0.5 port is published on public main through
 [PR #13](https://github.com/lbailey94/mandalaos-gate-lite/pull/13), merged
 27 October 2026 at `19184fa3eed2b1a48a3067a3ca77fc74ad3a06e5`.
