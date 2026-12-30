@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 SCHEMA = "mandala-bwrap-probe-v1"
-DEFAULT_WRAPPER = "/home/lucas/.local/bin/mandala-sandbox"
+DEFAULT_WRAPPER = str(Path.home() / ".local" / "bin" / "mandala-sandbox")
 DEFAULT_WRAPPER_SHA256 = "sha256:de273c62ae22147634164e84cc9b6f6ae83a7f25e05755b50bc7c1257f525641"
 
 FIXED_PROBE = r'''import json, os, pathlib, tempfile
